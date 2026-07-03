@@ -24,6 +24,57 @@ const CFIP = process.env.CFIP || 'saas.sin.fan';            // 节点优选域�
 const CFPORT = process.env.CFPORT || 443;                   // 节点优选域名或优选ip对应的端口
 const NAME = process.env.NAME || '';                        // 节点名称
 
+// ==================== Shared Utilities ====================
+
+const TLS_PORTS = new Set(['443', '8443', '2096', '2087', '2083', '2053']);
+const NODE_PROTOCOL_REGEX = /(vless|vmess|trojan|hysteria2|tuic):\/\//;
+
+function isTlsPort(port) {
+  return TLS_PORTS.has(String(port));
+}
+
+function toBase64(str) {
+  return Buffer.from(str).toString('base64');
+}
+
+function fromBase64(str) {
+  return Buffer.from(str, 'base64').toString('utf-8');
+}
+
+function filterNodeLines(text) {
+  return text.split('\n').filter(line => NODE_PROTOCOL_REGEX.test(line));
+}
+
+function getArchUrl(architecture, endpoint) {
+  const base = architecture === 'arm' ? 'https://arm64.ssss.nyc.mn' : 'https://amd64.ssss.nyc.mn';
+  return `${base}/${endpoint}`;
+}
+
+async function runProcess(binPath, args, label, delayMs = 1000) {
+  const command = `nohup ${binPath} ${args} >/dev/null 2>&1 &`;
+  try {
+    await exec(command);
+    console.log(`${label} is running`);
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+  } catch (error) {
+    console.error(`${label} running error: ${error}`);
+  }
+}
+
+async function postJson(url, data) {
+  try {
+    const response = await axios.post(url, data, {
+      headers: { 'Content-Type': 'application/json' }
+    });
+    if (response && response.status === 200) {
+      return response;
+    }
+    return null;
+  } catch (error) {
+    return null;
+  }
+}
+
 // 创建运行文件夹
 if (!fs.existsSync(FILE_PATH)) {
   fs.mkdirSync(FILE_PATH);
@@ -70,19 +121,12 @@ function deleteNodes() {
       return null;
     }
 
-    const decoded = Buffer.from(fileContent, 'base64').toString('utf-8');
-    const nodes = decoded.split('\n').filter(line =>
-      /(vless|vmess|trojan|hysteria2|tuic):\/\//.test(line)
-    );
+    const decoded = fromBase64(fileContent);
+    const nodes = filterNodeLines(decoded);
 
     if (nodes.length === 0) return;
 
-    axios.post(`${UPLOAD_URL}/api/delete-nodes`,
-      JSON.stringify({ nodes }),
-      { headers: { 'Content-Type': 'application/json' } }
-    ).catch((error) => {
-      return null;
-    });
+    postJson(`${UPLOAD_URL}/api/delete-nodes`, JSON.stringify({ nodes })).catch(() => null);
     return null;
   } catch (err) {
     return null;
@@ -224,8 +268,7 @@ async function downloadFilesAndRun() {
   if (NEZHA_SERVER && NEZHA_KEY) {
     if (!NEZHA_PORT) {
       const port = NEZHA_SERVER.includes(':') ? NEZHA_SERVER.split(':').pop() : '';
-      const tlsPorts = new Set(['443', '8443', '2096', '2087', '2083', '2053']);
-      const nezhatls = tlsPorts.has(port) ? 'true' : 'false';
+      const nezhatls = isTlsPort(port) ? 'true' : 'false';
       const configYaml = `
 client_secret: ${NEZHA_KEY}
 debug: false
@@ -249,42 +292,17 @@ uuid: ${UUID}`;
 
       fs.writeFileSync(path.join(FILE_PATH, 'config.yaml'), configYaml);
 
-      const command = `nohup ${phpPath} -c "${FILE_PATH}/config.yaml" >/dev/null 2>&1 &`;
-      try {
-        await exec(command);
-        console.log(`${phpName} is running`);
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      } catch (error) {
-        console.error(`php running error: ${error}`);
-      }
+      await runProcess(phpPath, `-c "${FILE_PATH}/config.yaml"`, phpName);
     } else {
-      let NEZHA_TLS = '';
-      const tlsPorts = ['443', '8443', '2096', '2087', '2083', '2053'];
-      if (tlsPorts.includes(NEZHA_PORT)) {
-        NEZHA_TLS = '--tls';
-      }
-      const command = `nohup ${npmPath} -s ${NEZHA_SERVER}:${NEZHA_PORT} -p ${NEZHA_KEY} ${NEZHA_TLS} --disable-auto-update --report-delay 4 --skip-conn --skip-procs >/dev/null 2>&1 &`;
-      try {
-        await exec(command);
-        console.log(`${npmName} is running`);
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      } catch (error) {
-        console.error(`npm running error: ${error}`);
-      }
+      const NEZHA_TLS = isTlsPort(NEZHA_PORT) ? '--tls' : '';
+      await runProcess(npmPath, `-s ${NEZHA_SERVER}:${NEZHA_PORT} -p ${NEZHA_KEY} ${NEZHA_TLS} --disable-auto-update --report-delay 4 --skip-conn --skip-procs`, npmName);
     }
   } else {
     console.log('NEZHA variable is empty,skip running');
   }
 
   // 运行xr-ay
-  const command1 = `nohup ${webPath} -c ${FILE_PATH}/config.json >/dev/null 2>&1 &`;
-  try {
-    await exec(command1);
-    console.log(`${webName} is running`);
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-  } catch (error) {
-    console.error(`web running error: ${error}`);
-  }
+  await runProcess(webPath, `-c ${FILE_PATH}/config.json`, webName);
 
   // 运行cloud-fared
   if (fs.existsSync(botPath)) {
@@ -298,13 +316,7 @@ uuid: ${UUID}`;
       args = `tunnel --edge-ip-version auto --no-autoupdate --protocol http2 --logfile ${FILE_PATH}/boot.log --loglevel info --url http://localhost:${ARGO_PORT}`;
     }
 
-    try {
-      await exec(`nohup ${botPath} ${args} >/dev/null 2>&1 &`);
-      console.log(`${botName} is running`);
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-    } catch (error) {
-      console.error(`Error executing command: ${error}`);
-    }
+    await runProcess(botPath, args, botName, 2000);
   }
   await new Promise((resolve) => setTimeout(resolve, 5000));
 }
@@ -312,35 +324,16 @@ uuid: ${UUID}`;
 // 根据系统架构返回对应的url
 function getFilesForArchitecture(architecture) {
   let baseFiles;
-  if (architecture === 'arm') {
-    baseFiles = [
-      { fileName: webPath, fileUrl: "https://arm64.ssss.nyc.mn/web" },
-      { fileName: botPath, fileUrl: "https://arm64.ssss.nyc.mn/bot" }
-    ];
-  } else {
-    baseFiles = [
-      { fileName: webPath, fileUrl: "https://amd64.ssss.nyc.mn/web" },
-      { fileName: botPath, fileUrl: "https://amd64.ssss.nyc.mn/bot" }
-    ];
-  }
+  baseFiles = [
+    { fileName: webPath, fileUrl: getArchUrl(architecture, 'web') },
+    { fileName: botPath, fileUrl: getArchUrl(architecture, 'bot') }
+  ];
 
   if (NEZHA_SERVER && NEZHA_KEY) {
     if (NEZHA_PORT) {
-      const npmUrl = architecture === 'arm'
-        ? "https://arm64.ssss.nyc.mn/agent"
-        : "https://amd64.ssss.nyc.mn/agent";
-      baseFiles.unshift({
-        fileName: npmPath,
-        fileUrl: npmUrl
-      });
+      baseFiles.unshift({ fileName: npmPath, fileUrl: getArchUrl(architecture, 'agent') });
     } else {
-      const phpUrl = architecture === 'arm'
-        ? "https://arm64.ssss.nyc.mn/v1"
-        : "https://amd64.ssss.nyc.mn/v1";
-      baseFiles.unshift({
-        fileName: phpPath,
-        fileUrl: phpUrl
-      });
+      baseFiles.unshift({ fileName: phpPath, fileUrl: getArchUrl(architecture, 'v1') });
     }
   }
 
@@ -465,11 +458,12 @@ vmess://${Buffer.from(JSON.stringify(VMESS)).toString('base64')}
 
 trojan://${UUID}@${CFIP}:${CFPORT}?security=tls&sni=${argoDomain}&fp=firefox&type=ws&host=${argoDomain}&path=%2Ftrojan-argo%3Fed%3D2560#${nodeName}
     `;
-      console.log(Buffer.from(subTxt).toString('base64'));
-      fs.writeFileSync(subPath, Buffer.from(subTxt).toString('base64'));
+      const encoded = toBase64(subTxt);
+      console.log(encoded);
+      fs.writeFileSync(subPath, encoded);
       console.log(`${FILE_PATH}/sub.txt saved successfully`);
       // 将订阅内容保存到全局变量，供 http 服务器使用
-      subContent = Buffer.from(subTxt).toString('base64');
+      subContent = encoded;
       uploadNodes();
       resolve(subTxt);
     }, 2000);
@@ -483,48 +477,23 @@ async function uploadNodes() {
     const jsonData = {
       subscription: [subscriptionUrl]
     };
-    try {
-      const response = await axios.post(`${UPLOAD_URL}/api/add-subscriptions`, jsonData, {
-        headers: {
-          'Content-Type': 'application/json'
-        }
-      });
-
-      if (response && response.status === 200) {
-        console.log('Subscription uploaded successfully');
-        return response;
-      } else {
-        return null;
-      }
-    } catch (error) {
-      if (error.response) {
-        if (error.response.status === 400) {
-          // console.error('Subscription already exists');
-        }
-      }
+    const response = await postJson(`${UPLOAD_URL}/api/add-subscriptions`, jsonData);
+    if (response) {
+      console.log('Subscription uploaded successfully');
     }
+    return response;
   } else if (UPLOAD_URL) {
     if (!fs.existsSync(listPath)) return;
     const content = fs.readFileSync(listPath, 'utf-8');
-    const nodes = content.split('\n').filter(line => /(vless|vmess|trojan|hysteria2|tuic):\/\//.test(line));
+    const nodes = filterNodeLines(content);
 
     if (nodes.length === 0) return;
 
-    const jsonData = JSON.stringify({ nodes });
-
-    try {
-      const response = await axios.post(`${UPLOAD_URL}/api/add-nodes`, jsonData, {
-        headers: { 'Content-Type': 'application/json' }
-      });
-      if (response && response.status === 200) {
-        console.log('Nodes uploaded successfully');
-        return response;
-      } else {
-        return null;
-      }
-    } catch (error) {
-      return null;
+    const response = await postJson(`${UPLOAD_URL}/api/add-nodes`, JSON.stringify({ nodes }));
+    if (response) {
+      console.log('Nodes uploaded successfully');
     }
+    return response;
   } else {
     // console.log('Skipping upload nodes');
     return;
