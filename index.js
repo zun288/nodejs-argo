@@ -66,8 +66,9 @@ function deleteNodes() {
     let fileContent;
     try {
       fileContent = fs.readFileSync(subPath, 'utf-8');
-    } catch {
-      return null;
+    } catch (err) {
+      console.error(`Failed to read subscription file ${subPath}: ${err.message}`);
+      return;
     }
 
     const decoded = Buffer.from(fileContent, 'base64').toString('utf-8');
@@ -81,11 +82,10 @@ function deleteNodes() {
       JSON.stringify({ nodes }),
       { headers: { 'Content-Type': 'application/json' } }
     ).catch((error) => {
-      return null;
+      console.error(`Failed to delete nodes from ${UPLOAD_URL}: ${error.message}`);
     });
-    return null;
   } catch (err) {
-    return null;
+    console.error(`Error in deleteNodes: ${err.message}`);
   }
 }
 
@@ -101,11 +101,11 @@ function cleanupOldFiles() {
           fs.unlinkSync(filePath);
         }
       } catch (err) {
-        // 忽略所有错误，不记录日志
+        console.error(`Failed to clean up file ${filePath}: ${err.message}`);
       }
     });
   } catch (err) {
-    // 忽略所有错误，不记录日志
+    console.error(`Failed to read directory ${FILE_PATH} for cleanup: ${err.message}`);
   }
 }
 
@@ -255,7 +255,7 @@ uuid: ${UUID}`;
         console.log(`${phpName} is running`);
         await new Promise((resolve) => setTimeout(resolve, 1000));
       } catch (error) {
-        console.error(`php running error: ${error}`);
+        console.error(`php running error: ${error.message}`);
       }
     } else {
       let NEZHA_TLS = '';
@@ -269,7 +269,7 @@ uuid: ${UUID}`;
         console.log(`${npmName} is running`);
         await new Promise((resolve) => setTimeout(resolve, 1000));
       } catch (error) {
-        console.error(`npm running error: ${error}`);
+        console.error(`npm running error: ${error.message}`);
       }
     }
   } else {
@@ -283,7 +283,7 @@ uuid: ${UUID}`;
     console.log(`${webName} is running`);
     await new Promise((resolve) => setTimeout(resolve, 1000));
   } catch (error) {
-    console.error(`web running error: ${error}`);
+    console.error(`web running error: ${error.message}`);
   }
 
   // 运行cloud-fared
@@ -303,7 +303,7 @@ uuid: ${UUID}`;
       console.log(`${botName} is running`);
       await new Promise((resolve) => setTimeout(resolve, 2000));
     } catch (error) {
-      console.error(`Error executing command: ${error}`);
+      console.error(`Error starting tunnel: ${error.message}`);
     }
   }
   await new Promise((resolve) => setTimeout(resolve, 5000));
@@ -410,7 +410,7 @@ async function extractDomains() {
               await exec(`pkill -f "[${botName.charAt(0)}]${botName.substring(1)}" > /dev/null 2>&1`);
             }
           } catch (error) {
-            // 忽略输出
+            console.error(`Failed to kill bot process: ${error.message}`);
           }
         }
         killBotProcess();
@@ -422,7 +422,7 @@ async function extractDomains() {
           await new Promise((resolve) => setTimeout(resolve, 3000));
           await extractDomains();
         } catch (error) {
-          console.error(`Error executing command: ${error}`);
+          console.error(`Error restarting tunnel for domain extraction: ${error.message}`);
         }
       }
     } catch (error) {
@@ -439,13 +439,14 @@ async function getMetaInfo() {
       return `${response1.data.country_code}-${response1.data.isp}`.replace(/\s+/g, '_');
     }
   } catch (error) {
+    console.error(`Primary ISP API failed: ${error.message}`);
     try {
       const response2 = await axios.get('http://ip-api.com/json', { headers: { 'User-Agent': 'Mozilla/5.0', timeout: 3000 } });
       if (response2.data && response2.data.status === 'success' && response2.data.countryCode && response2.data.org) {
         return `${response2.data.countryCode}-${response2.data.org}`.replace(/\s+/g, '_');
       }
-    } catch (error) {
-      // console.error('Backup API also failed');
+    } catch (backupError) {
+      console.error(`Backup ISP API also failed: ${backupError.message}`);
     }
   }
   return 'Unknown';
@@ -499,8 +500,12 @@ async function uploadNodes() {
     } catch (error) {
       if (error.response) {
         if (error.response.status === 400) {
-          // console.error('Subscription already exists');
+          console.log('Subscription already exists, skipping upload');
+        } else {
+          console.error(`Subscription upload failed with status ${error.response.status}: ${error.response.statusText}`);
         }
+      } else {
+        console.error(`Subscription upload failed: ${error.message}`);
       }
     }
   } else if (UPLOAD_URL) {
@@ -523,10 +528,11 @@ async function uploadNodes() {
         return null;
       }
     } catch (error) {
+      console.error(`Node upload failed: ${error.message}`);
       return null;
     }
   } else {
-    // console.log('Skipping upload nodes');
+    console.log('No UPLOAD_URL configured, skipping upload');
     return;
   }
 }
@@ -543,16 +549,20 @@ function cleanFiles() {
     }
 
     if (process.platform === 'win32') {
-      exec(`del /f /q ${filesToDelete.join(' ')} > nul 2>&1`, (error) => {
+      exec(`del /f /q ${filesToDelete.join(' ')} > nul 2>&1`).then(() => {
         console.clear();
         console.log('App is running');
         console.log('Thank you for using this script, enjoy!');
+      }).catch((error) => {
+        console.error(`Failed to clean up files: ${error.message}`);
       });
     } else {
-      exec(`rm -rf ${filesToDelete.join(' ')} >/dev/null 2>&1`, (error) => {
+      exec(`rm -rf ${filesToDelete.join(' ')} >/dev/null 2>&1`).then(() => {
         console.clear();
         console.log('App is running');
         console.log('Thank you for using this script, enjoy!');
+      }).catch((error) => {
+        console.error(`Failed to clean up files: ${error.message}`);
       });
     }
   }, 90000);
@@ -596,6 +606,10 @@ async function startserver() {
     console.error('Error in startserver:', error);
   }
 }
+process.on('unhandledRejection', (reason, promise) => {
+  console.error('Unhandled promise rejection:', reason);
+});
+
 startserver().catch(error => {
   console.error('Unhandled error in startserver:', error);
 });
@@ -639,6 +653,15 @@ const server = http.createServer(async (req, res) => {
 
   res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
   res.end('Not Found');
+});
+
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`Port ${PORT} is already in use. Please choose a different port.`);
+  } else {
+    console.error(`HTTP server error: ${err.message}`);
+  }
+  process.exit(1);
 });
 
 server.listen(PORT, () => console.log(`http server is running on port:${PORT}!`));
