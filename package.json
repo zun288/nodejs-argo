@@ -9,12 +9,17 @@
   "private": false,
   "scripts": {
     "dev": "node index.js",
-    "start": "node index.js"
+    "start": "node index.js",
+    "test": "jest",
+    "test:coverage": "jest --coverage"
   },
   "dependencies": {
     "axios": "latest"
   },
   "engines": {
     "node": ">=14"
+  },
+  "devDependencies": {
+    "jest": "^30.4.2"
   }
 }
