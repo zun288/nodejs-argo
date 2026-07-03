@@ -1,0 +1,28 @@
+# Dependencies
+node_modules/
+
+# Runtime files
+.tmp/
+tmp/
+*.log
+boot.log
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Config files that may contain credentials
+tunnel.json
+tunnel.yml
+config.yaml
+sub.txt
+list.txt
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/

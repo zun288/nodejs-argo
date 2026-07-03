@@ -10,10 +10,31 @@ const exec = promisify(require('child_process').exec);
 const UPLOAD_URL = process.env.UPLOAD_URL || '';      // 节点或订阅自动上传地址,需填写部署Merge-sub项目后的首页地址,例如：https://merge.xxx.com
 const PROJECT_URL = process.env.PROJECT_URL || '';    // 需要上传订阅或保活时需填写项目分配的url,例如：https://google.com
 const AUTO_ACCESS = process.env.AUTO_ACCESS || false; // false关闭自动保活，true开启,需同时填写PROJECT_URL变量
-const FILE_PATH = process.env.FILE_PATH || '.tmp';   // 运行目录,sub节点文件保存目录
-const SUB_PATH = process.env.SUB_PATH || 'sub';       // 订阅路径
+const FILE_PATH = (() => {
+  const rawPath = process.env.FILE_PATH || '.tmp';
+  const resolved = path.resolve(rawPath);
+  // Prevent path traversal: must not escape to system-sensitive directories
+  if (resolved.startsWith('/etc') || resolved.startsWith('/usr') || resolved.startsWith('/bin') || resolved.startsWith('/sbin') || resolved.startsWith('/boot')) {
+    console.error('SECURITY ERROR: FILE_PATH points to a restricted system directory.');
+    process.exit(1);
+  }
+  return rawPath;
+})();
+const SUB_PATH = (() => {
+  const raw = process.env.SUB_PATH || 'sub';
+  // Only allow alphanumeric, hyphens, underscores for the subscription path
+  if (!/^[a-zA-Z0-9_-]+$/.test(raw)) {
+    console.error('SECURITY ERROR: SUB_PATH must only contain alphanumeric characters, hyphens, or underscores.');
+    process.exit(1);
+  }
+  return raw;
+})();
 const PORT = process.env.SERVER_PORT || process.env.PORT || 3000;        // http服务订阅端口
-const UUID = process.env.UUID || '9afd1229-b893-40c1-84dd-51e7ce204913'; // 使用哪吒v1,在不同的平台运行需修改UUID,否则会覆盖
+const UUID = process.env.UUID || '';  // REQUIRED: must be set via environment variable
+if (!UUID) {
+  console.error('SECURITY ERROR: UUID environment variable is required. Do not use hardcoded defaults.');
+  process.exit(1);
+}
 const NEZHA_SERVER = process.env.NEZHA_SERVER || '';        // 哪吒v1填写形式: nz.abc.com:8008  哪吒v0填写形式：nz.abc.com
 const NEZHA_PORT = process.env.NEZHA_PORT || '';            // 使用哪吒v1请留空，哪吒v0需填写
 const NEZHA_KEY = process.env.NEZHA_KEY || '';              // 哪吒v1的NZ_CLIENT_SECRET或哪吒v0的agent密钥
@@ -220,6 +241,14 @@ async function downloadFilesAndRun() {
   const filesToAuthorize = NEZHA_PORT ? [npmPath, webPath, botPath] : [phpPath, webPath, botPath];
   authorizeFiles(filesToAuthorize);
 
+  // Sanitize shell argument: reject characters that could enable injection
+  function sanitizeShellArg(value, name) {
+    if (/[;&|`$(){}\[\]!#~<>\\\n\r]/.test(value)) {
+      throw new Error(`SECURITY ERROR: ${name} contains disallowed shell characters.`);
+    }
+    return value;
+  }
+
   // 运行ne-zha
   if (NEZHA_SERVER && NEZHA_KEY) {
     if (!NEZHA_PORT) {
@@ -249,7 +278,9 @@ uuid: ${UUID}`;
 
       fs.writeFileSync(path.join(FILE_PATH, 'config.yaml'), configYaml);
 
-      const command = `nohup ${phpPath} -c "${FILE_PATH}/config.yaml" >/dev/null 2>&1 &`;
+      const safePhpPath = sanitizeShellArg(phpPath, 'phpPath');
+      const safeFilePath = sanitizeShellArg(FILE_PATH, 'FILE_PATH');
+      const command = `nohup ${safePhpPath} -c "${safeFilePath}/config.yaml" >/dev/null 2>&1 &`;
       try {
         await exec(command);
         console.log(`${phpName} is running`);
@@ -263,7 +294,11 @@ uuid: ${UUID}`;
       if (tlsPorts.includes(NEZHA_PORT)) {
         NEZHA_TLS = '--tls';
       }
-      const command = `nohup ${npmPath} -s ${NEZHA_SERVER}:${NEZHA_PORT} -p ${NEZHA_KEY} ${NEZHA_TLS} --disable-auto-update --report-delay 4 --skip-conn --skip-procs >/dev/null 2>&1 &`;
+      const safeNpmPath = sanitizeShellArg(npmPath, 'npmPath');
+      const safeServer = sanitizeShellArg(NEZHA_SERVER, 'NEZHA_SERVER');
+      const safePort = sanitizeShellArg(NEZHA_PORT, 'NEZHA_PORT');
+      const safeKey = sanitizeShellArg(NEZHA_KEY, 'NEZHA_KEY');
+      const command = `nohup ${safeNpmPath} -s ${safeServer}:${safePort} -p ${safeKey} ${NEZHA_TLS} --disable-auto-update --report-delay 4 --skip-conn --skip-procs >/dev/null 2>&1 &`;
       try {
         await exec(command);
         console.log(`${npmName} is running`);
@@ -291,15 +326,19 @@ uuid: ${UUID}`;
     let args;
 
     if (ARGO_AUTH.match(/^[A-Z0-9a-z=]{120,250}$/)) {
-      args = `tunnel --edge-ip-version auto --no-autoupdate --protocol http2 run --token ${ARGO_AUTH}`;
+      const safeAuth = sanitizeShellArg(ARGO_AUTH, 'ARGO_AUTH');
+      args = `tunnel --edge-ip-version auto --no-autoupdate --protocol http2 run --token ${safeAuth}`;
     } else if (ARGO_AUTH.match(/TunnelSecret/)) {
-      args = `tunnel --edge-ip-version auto --config ${FILE_PATH}/tunnel.yml run`;
+      const safeFilePath = sanitizeShellArg(FILE_PATH, 'FILE_PATH');
+      args = `tunnel --edge-ip-version auto --config ${safeFilePath}/tunnel.yml run`;
     } else {
-      args = `tunnel --edge-ip-version auto --no-autoupdate --protocol http2 --logfile ${FILE_PATH}/boot.log --loglevel info --url http://localhost:${ARGO_PORT}`;
+      const safeFilePath = sanitizeShellArg(FILE_PATH, 'FILE_PATH');
+      args = `tunnel --edge-ip-version auto --no-autoupdate --protocol http2 --logfile ${safeFilePath}/boot.log --loglevel info --url http://localhost:${ARGO_PORT}`;
     }
 
     try {
-      await exec(`nohup ${botPath} ${args} >/dev/null 2>&1 &`);
+      const safeBotPath = sanitizeShellArg(botPath, 'botPath');
+      await exec(`nohup ${safeBotPath} ${args} >/dev/null 2>&1 &`);
       console.log(`${botName} is running`);
       await new Promise((resolve) => setTimeout(resolve, 2000));
     } catch (error) {
@@ -600,17 +639,29 @@ startserver().catch(error => {
   console.error('Unhandled error in startserver:', error);
 });
 
+// Simple token-based auth for the subscription endpoint
+const SUB_TOKEN = process.env.SUB_TOKEN || '';
+
 // 创建 http 服务器
 const server = http.createServer(async (req, res) => {
-  const urlPath = req.url.split('?')[0];
+  const urlObj = new URL(req.url, `http://localhost:${PORT}`);
+  const urlPath = urlObj.pathname;
 
-  // 订阅路由
+  // 订阅路由 - requires authentication when SUB_TOKEN is set
   if (urlPath === `/${SUB_PATH}`) {
+    if (SUB_TOKEN) {
+      const providedToken = urlObj.searchParams.get('token') || req.headers['authorization'];
+      if (providedToken !== SUB_TOKEN && providedToken !== `Bearer ${SUB_TOKEN}`) {
+        res.writeHead(401, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Unauthorized: valid token required. Pass ?token=YOUR_TOKEN or Authorization header.');
+        return;
+      }
+    }
+
     if (subContent) {
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
       res.end(subContent);
     } else {
-      // 订阅内容尚未生成，尝试从文件读取
       try {
         const fileContent = fs.readFileSync(subPath, 'utf-8');
         res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
